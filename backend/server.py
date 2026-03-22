@@ -17,6 +17,9 @@ from reportlab.lib.units import cm
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT, TA_CENTER
+import asyncio
+import json
+import threading
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -25,6 +28,11 @@ load_dotenv(ROOT_DIR / '.env')
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
+
+# MQTT Client (will be initialized when config is available)
+mqtt_client = None
+mqtt_thread = None
+mqtt_running = False
 
 # Create the main app without a prefix
 app = FastAPI()
@@ -749,6 +757,189 @@ async def save_mqtt_config(config: MQTTConfig):
         upsert=True
     )
     return {"message": "MQTT-Konfiguration gespeichert"}
+
+# =============== MQTT BACKGROUND LISTENER ===============
+
+def on_mqtt_connect(client, userdata, flags, rc, properties=None):
+    """Callback when MQTT client connects"""
+    if rc == 0:
+        logger.info("MQTT: Connected to broker successfully")
+        # Subscribe to topics
+        config = userdata.get('config', {})
+        temp_topic = config.get('topic_temperature', 'kaeserei/temperature')
+        humidity_topic = config.get('topic_humidity', 'kaeserei/humidity')
+        client.subscribe(temp_topic)
+        client.subscribe(humidity_topic)
+        client.subscribe("kaeserei/+/temperature")  # Wildcard for production-specific
+        client.subscribe("kaeserei/+/humidity")
+        logger.info(f"MQTT: Subscribed to {temp_topic}, {humidity_topic}")
+    else:
+        logger.error(f"MQTT: Connection failed with code {rc}")
+
+def on_mqtt_message(client, userdata, msg):
+    """Callback when MQTT message is received"""
+    try:
+        topic = msg.topic
+        payload = msg.payload.decode('utf-8')
+        logger.info(f"MQTT: Received message on {topic}: {payload}")
+        
+        # Parse JSON payload
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError:
+            # Try simple numeric value
+            data = {"value": float(payload)}
+        
+        # Determine if temperature or humidity
+        is_temperature = 'temperature' in topic.lower()
+        is_humidity = 'humidity' in topic.lower()
+        
+        # Get production_id from payload or topic
+        production_id = data.get('production_id')
+        if not production_id:
+            # Try to extract from topic like kaeserei/{production_id}/temperature
+            parts = topic.split('/')
+            if len(parts) >= 3:
+                production_id = parts[1]
+        
+        if not production_id:
+            logger.warning("MQTT: No production_id found in message")
+            return
+        
+        # Get value
+        value = data.get('value') or data.get('temperature') or data.get('humidity')
+        if value is None:
+            logger.warning("MQTT: No value found in message")
+            return
+        
+        # Store data using sync MongoDB client
+        from pymongo import MongoClient
+        sync_client = MongoClient(mongo_url)
+        sync_db = sync_client[os.environ['DB_NAME']]
+        
+        sensor_doc = {
+            "id": str(uuid.uuid4()),
+            "production_id": production_id,
+            "temperature": float(value) if is_temperature else None,
+            "humidity": float(value) if is_humidity else None,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "source": "mqtt"
+        }
+        
+        sync_db.sensor_data.insert_one(sensor_doc)
+        
+        # Update production with latest reading
+        update_field = "latest_temperature" if is_temperature else "latest_humidity"
+        sync_db.productions.update_one(
+            {"id": production_id},
+            {"$set": {
+                update_field: float(value),
+                "sensor_updated_at": sensor_doc['timestamp']
+            }}
+        )
+        
+        sync_client.close()
+        logger.info(f"MQTT: Stored sensor data for production {production_id}")
+        
+    except Exception as e:
+        logger.error(f"MQTT: Error processing message: {e}")
+
+def on_mqtt_disconnect(client, userdata, rc, properties=None):
+    """Callback when MQTT client disconnects"""
+    logger.warning(f"MQTT: Disconnected with code {rc}")
+    if rc != 0:
+        logger.info("MQTT: Unexpected disconnection, will attempt reconnect")
+
+def mqtt_listener_thread(config):
+    """Background thread for MQTT listener"""
+    global mqtt_client, mqtt_running
+    
+    try:
+        import paho.mqtt.client as paho_mqtt
+        
+        mqtt_client = paho_mqtt.Client(
+            client_id=f"kaeserei-{uuid.uuid4().hex[:8]}",
+            callback_api_version=paho_mqtt.CallbackAPIVersion.VERSION2
+        )
+        mqtt_client.user_data_set({'config': config})
+        mqtt_client.on_connect = on_mqtt_connect
+        mqtt_client.on_message = on_mqtt_message
+        mqtt_client.on_disconnect = on_mqtt_disconnect
+        
+        # Set credentials if provided
+        if config.get('username') and config.get('password'):
+            mqtt_client.username_pw_set(config['username'], config['password'])
+        
+        # Connect
+        broker_host = config.get('broker_host', 'localhost')
+        broker_port = config.get('broker_port', 1883)
+        
+        logger.info(f"MQTT: Connecting to {broker_host}:{broker_port}")
+        mqtt_client.connect(broker_host, broker_port, keepalive=60)
+        
+        mqtt_running = True
+        mqtt_client.loop_forever()
+        
+    except Exception as e:
+        logger.error(f"MQTT: Listener error: {e}")
+        mqtt_running = False
+
+@api_router.post("/mqtt/start")
+async def start_mqtt_listener():
+    """Start MQTT background listener"""
+    global mqtt_thread, mqtt_running
+    
+    if mqtt_running:
+        return {"status": "running", "message": "MQTT-Listener läuft bereits"}
+    
+    # Get config
+    config = await db.settings.find_one({"type": "mqtt"}, {"_id": 0})
+    if not config or not config.get('broker_host'):
+        raise HTTPException(status_code=400, detail="MQTT nicht konfiguriert")
+    
+    # Start listener thread
+    mqtt_thread = threading.Thread(target=mqtt_listener_thread, args=(config,), daemon=True)
+    mqtt_thread.start()
+    
+    # Wait a bit for connection
+    await asyncio.sleep(1)
+    
+    return {
+        "status": "started",
+        "message": "MQTT-Listener gestartet",
+        "broker": f"{config['broker_host']}:{config.get('broker_port', 1883)}"
+    }
+
+@api_router.post("/mqtt/stop")
+async def stop_mqtt_listener():
+    """Stop MQTT background listener"""
+    global mqtt_client, mqtt_running
+    
+    if not mqtt_running or not mqtt_client:
+        return {"status": "stopped", "message": "MQTT-Listener war nicht aktiv"}
+    
+    try:
+        mqtt_client.disconnect()
+        mqtt_running = False
+        return {"status": "stopped", "message": "MQTT-Listener gestoppt"}
+    except Exception as e:
+        logger.error(f"Error stopping MQTT: {e}")
+        return {"status": "error", "message": str(e)}
+
+@api_router.get("/mqtt/status")
+async def get_mqtt_status():
+    """Get MQTT listener status"""
+    global mqtt_running
+    
+    config = await db.settings.find_one({"type": "mqtt"}, {"_id": 0})
+    configured = bool(config and config.get('broker_host'))
+    
+    return {
+        "configured": configured,
+        "running": mqtt_running,
+        "broker": f"{config['broker_host']}:{config.get('broker_port', 1883)}" if configured else None
+    }
+
 
 # --- PUSH NOTIFICATIONS ---
 

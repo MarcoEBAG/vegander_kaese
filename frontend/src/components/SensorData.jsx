@@ -10,7 +10,10 @@ import {
   Gear,
   Check,
   X,
-  ArrowClockwise
+  ArrowClockwise,
+  Play,
+  Stop,
+  Circle
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,7 +29,7 @@ import {
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
-export const MQTTConfigDialog = ({ open, onOpenChange }) => {
+export const MQTTConfigDialog = ({ open, onOpenChange, onStatusChange }) => {
   const [config, setConfig] = useState({
     broker_host: "",
     broker_port: 1883,
@@ -37,12 +40,24 @@ export const MQTTConfigDialog = ({ open, onOpenChange }) => {
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [mqttStatus, setMqttStatus] = useState({ configured: false, running: false });
+  const [starting, setStarting] = useState(false);
 
   useEffect(() => {
     if (open) {
       fetchConfig();
+      fetchStatus();
     }
   }, [open]);
+
+  const fetchStatus = async () => {
+    try {
+      const response = await axios.get(`${API}/mqtt/status`);
+      setMqttStatus(response.data);
+    } catch (error) {
+      console.error("Error fetching MQTT status:", error);
+    }
+  };
 
   const fetchConfig = async () => {
     try {
@@ -74,12 +89,33 @@ export const MQTTConfigDialog = ({ open, onOpenChange }) => {
     try {
       await axios.post(`${API}/mqtt/config`, config);
       toast.success("MQTT-Konfiguration gespeichert");
-      onOpenChange(false);
+      fetchStatus();
+      onStatusChange?.();
     } catch (error) {
       toast.error("Fehler beim Speichern");
       console.error(error);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleStartStop = async () => {
+    setStarting(true);
+    try {
+      if (mqttStatus.running) {
+        await axios.post(`${API}/mqtt/stop`);
+        toast.success("MQTT-Listener gestoppt");
+      } else {
+        const response = await axios.post(`${API}/mqtt/start`);
+        toast.success(response.data.message);
+      }
+      await fetchStatus();
+      onStatusChange?.();
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Fehler beim Starten/Stoppen");
+      console.error(error);
+    } finally {
+      setStarting(false);
     }
   };
 
@@ -99,7 +135,55 @@ export const MQTTConfigDialog = ({ open, onOpenChange }) => {
           <div className="py-8 text-center text-[#515A6E]">Laden...</div>
         ) : (
           <div className="space-y-4 py-4">
-            <div className="bg-[#FBF9F6] rounded-lg p-4 mb-4">
+            {/* Status Banner */}
+            <div className={`rounded-lg p-4 flex items-center justify-between ${
+              mqttStatus.running 
+                ? 'bg-green-50 border border-green-200' 
+                : 'bg-[#FBF9F6] border border-[#EAE6DF]'
+            }`}>
+              <div className="flex items-center gap-3">
+                {mqttStatus.running ? (
+                  <Circle size={12} weight="fill" className="text-green-500 animate-pulse" />
+                ) : (
+                  <Circle size={12} weight="fill" className="text-gray-400" />
+                )}
+                <div>
+                  <p className={`font-medium ${mqttStatus.running ? 'text-green-700' : 'text-[#2D3748]'}`}>
+                    {mqttStatus.running ? 'Listener aktiv' : 'Listener gestoppt'}
+                  </p>
+                  {mqttStatus.broker && (
+                    <p className="text-xs text-[#515A6E]">{mqttStatus.broker}</p>
+                  )}
+                </div>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleStartStop}
+                disabled={starting || !mqttStatus.configured}
+                className={mqttStatus.running 
+                  ? 'border-red-300 text-red-600 hover:bg-red-50' 
+                  : 'border-green-300 text-green-600 hover:bg-green-50'
+                }
+                data-testid="mqtt-start-stop"
+              >
+                {starting ? (
+                  <ArrowClockwise size={16} className="animate-spin" />
+                ) : mqttStatus.running ? (
+                  <>
+                    <Stop size={16} className="mr-1" />
+                    Stoppen
+                  </>
+                ) : (
+                  <>
+                    <Play size={16} className="mr-1" />
+                    Starten
+                  </>
+                )}
+              </Button>
+            </div>
+
+            <div className="bg-[#FBF9F6] rounded-lg p-4">
               <h4 className="font-medium text-[#2D3748] mb-2 flex items-center gap-2">
                 <Lightning size={18} className="text-[#D4A373]" />
                 Hinweis
@@ -197,14 +281,17 @@ export const SensorDataPanel = ({ productionId, onConfigClick }) => {
   const [sensorData, setSensorData] = useState([]);
   const [latestData, setLatestData] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [mqttConfigured, setMqttConfigured] = useState(false);
+  const [mqttStatus, setMqttStatus] = useState({ configured: false, running: false });
 
   useEffect(() => {
     fetchData();
-    checkMqttConfig();
+    checkMqttStatus();
     
-    // Poll for updates every 30 seconds
-    const interval = setInterval(fetchData, 30000);
+    // Poll for updates every 10 seconds when MQTT is running
+    const interval = setInterval(() => {
+      fetchData();
+      checkMqttStatus();
+    }, 10000);
     return () => clearInterval(interval);
   }, [productionId]);
 
@@ -222,12 +309,12 @@ export const SensorDataPanel = ({ productionId, onConfigClick }) => {
     }
   };
 
-  const checkMqttConfig = async () => {
+  const checkMqttStatus = async () => {
     try {
-      const response = await axios.get(`${API}/mqtt/config`);
-      setMqttConfigured(response.data.configured);
+      const response = await axios.get(`${API}/mqtt/status`);
+      setMqttStatus(response.data);
     } catch (error) {
-      console.error("Error checking MQTT config:", error);
+      console.error("Error checking MQTT status:", error);
     }
   };
 
@@ -337,14 +424,19 @@ export const SensorDataPanel = ({ productionId, onConfigClick }) => {
 
       {/* MQTT Status */}
       <div className="flex items-center gap-2 text-xs text-[#515A6E]">
-        {mqttConfigured ? (
+        {mqttStatus.running ? (
           <>
-            <WifiHigh size={14} className="text-green-500" />
-            <span>MQTT konfiguriert</span>
+            <Circle size={10} weight="fill" className="text-green-500 animate-pulse" />
+            <span className="text-green-600 font-medium">MQTT-Listener aktiv</span>
+          </>
+        ) : mqttStatus.configured ? (
+          <>
+            <WifiHigh size={14} className="text-amber-500" />
+            <span>MQTT konfiguriert (nicht aktiv)</span>
           </>
         ) : (
           <>
-            <WifiSlash size={14} className="text-amber-500" />
+            <WifiSlash size={14} className="text-gray-400" />
             <span>MQTT nicht konfiguriert</span>
           </>
         )}
