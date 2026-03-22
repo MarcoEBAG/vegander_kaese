@@ -16,7 +16,8 @@ import {
   PencilSimple,
   CheckCircle,
   Bell,
-  WifiHigh
+  WifiHigh,
+  ChartLine
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,6 +41,7 @@ import {
 } from "@/components/ui/select";
 import { AddReminderDialog, RemindersList } from "@/components/Reminders";
 import { SensorDataPanel, MQTTConfigDialog } from "@/components/SensorData";
+import { SensorChart } from "@/components/SensorChart";
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -354,8 +356,22 @@ export default function ProductionDetail() {
           </div>
         </div>
 
-        {/* Main Content - Protocol Log */}
-        <div className="lg:col-span-2">
+        {/* Main Content - Sensor Chart & Protocol Log */}
+        <div className="lg:col-span-2 space-y-6">
+          {/* Sensor Chart */}
+          <div className="card animate-fade-in-up">
+            <div className="card-header">
+              <h2 className="card-title flex items-center gap-2">
+                <ChartLine size={20} className="text-[#D4A373]" />
+                Temperatur & Luftfeuchtigkeit
+              </h2>
+            </div>
+            <div className="card-body">
+              <SensorChart productionId={id} />
+            </div>
+          </div>
+
+          {/* Protocol Log */}
           <div className="card animate-fade-in-up">
             <div className="card-header">
               <h2 className="card-title">Produktionsprotokoll</h2>
