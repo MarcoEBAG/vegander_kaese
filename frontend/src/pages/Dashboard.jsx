@@ -7,7 +7,9 @@ import {
   CheckCircle, 
   Clock,
   Plus,
-  ArrowRight
+  ArrowRight,
+  Bell,
+  BellRinging
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -20,7 +22,9 @@ export default function Dashboard() {
     production_count: 0,
     in_progress: 0,
     completed: 0,
-    recent_productions: []
+    pending_reminders: 0,
+    recent_productions: [],
+    upcoming_reminders: []
   });
   const [loading, setLoading] = useState(true);
 
@@ -105,6 +109,20 @@ export default function Dashboard() {
           <div className="stat-content">
             <h3>{stats.completed}</h3>
             <p>Abgeschlossen</p>
+          </div>
+        </div>
+
+        <div className="stat-card animate-fade-in-up stagger-5" data-testid="stat-reminders">
+          <div className="stat-icon" style={{ background: 'rgba(212, 163, 115, 0.1)', color: '#D4A373' }}>
+            {stats.pending_reminders > 0 ? (
+              <BellRinging size={24} weight="fill" className="animate-pulse" />
+            ) : (
+              <Bell size={24} weight="duotone" />
+            )}
+          </div>
+          <div className="stat-content">
+            <h3>{stats.pending_reminders}</h3>
+            <p>Erinnerungen</p>
           </div>
         </div>
       </div>
@@ -211,6 +229,58 @@ export default function Dashboard() {
           )}
         </div>
       </div>
+
+      {/* Upcoming Reminders */}
+      {stats.upcoming_reminders && stats.upcoming_reminders.length > 0 && (
+        <div className="card animate-fade-in-up mt-6">
+          <div className="card-header">
+            <h2 className="card-title flex items-center gap-2">
+              <Bell size={20} className="text-[#D4A373]" />
+              Anstehende Erinnerungen
+            </h2>
+          </div>
+          <div className="card-body">
+            <div className="space-y-3">
+              {stats.upcoming_reminders.map((reminder) => {
+                const isDue = new Date(reminder.due_at) <= new Date();
+                return (
+                  <div 
+                    key={reminder.id}
+                    className={`flex items-center gap-4 p-3 rounded-lg ${
+                      isDue ? 'bg-amber-50 border border-amber-200' : 'bg-[#FBF9F6]'
+                    }`}
+                    data-testid={`dashboard-reminder-${reminder.id}`}
+                  >
+                    {isDue ? (
+                      <BellRinging size={20} className="text-amber-500 animate-pulse flex-shrink-0" />
+                    ) : (
+                      <Clock size={20} className="text-[#7B8B6F] flex-shrink-0" />
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <p className={`font-medium ${isDue ? 'text-amber-800' : 'text-[#2D3748]'}`}>
+                        {reminder.title}
+                      </p>
+                      <p className="text-sm text-[#515A6E]">
+                        {new Date(reminder.due_at).toLocaleDateString('de-DE', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit'
+                        })}
+                      </p>
+                    </div>
+                    {isDue && (
+                      <span className="text-xs font-medium text-amber-600 bg-amber-100 px-2 py-1 rounded">
+                        Fällig!
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

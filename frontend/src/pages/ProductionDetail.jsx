@@ -14,7 +14,8 @@ import {
   CalendarBlank,
   Trash,
   PencilSimple,
-  CheckCircle
+  CheckCircle,
+  Bell
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,6 +37,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { AddReminderDialog, RemindersList } from "@/components/Reminders";
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -43,9 +45,12 @@ export default function ProductionDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [production, setProduction] = useState(null);
+  const [recipe, setRecipe] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showLogDialog, setShowLogDialog] = useState(false);
+  const [showReminderDialog, setShowReminderDialog] = useState(false);
   const [editingLog, setEditingLog] = useState(null);
+  const [reminderRefresh, setReminderRefresh] = useState(0);
   const [logForm, setLogForm] = useState({
     step_number: 1,
     step_description: "",
@@ -66,6 +71,16 @@ export default function ProductionDetail() {
     try {
       const response = await axios.get(`${API}/productions/${id}`);
       setProduction(response.data);
+      
+      // Also fetch recipe for steps
+      if (response.data.recipe_id) {
+        try {
+          const recipeResponse = await axios.get(`${API}/recipes/${response.data.recipe_id}`);
+          setRecipe(recipeResponse.data);
+        } catch (e) {
+          console.log("Recipe not found or deleted");
+        }
+      }
     } catch (error) {
       toast.error("Fehler beim Laden der Produktion");
       console.error(error);
@@ -295,6 +310,38 @@ export default function ProductionDetail() {
               <p className="text-xs text-[#515A6E]">
                 Automatische Temperatur- und Luftfeuchtigkeits-Erfassung kommt bald
               </p>
+            </div>
+          </div>
+
+          {/* Reminders */}
+          <div className="card animate-fade-in-up stagger-3">
+            <div className="card-header">
+              <h2 className="card-title flex items-center gap-2">
+                <Bell size={18} className="text-[#D4A373]" />
+                Erinnerungen
+              </h2>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowReminderDialog(true)}
+                className="border-[#D4A373] text-[#D4A373] hover:bg-[#D4A373]/10"
+                data-testid="add-reminder-button"
+              >
+                <Plus size={14} className="mr-1" />
+                Hinzufügen
+              </Button>
+            </div>
+            <div className="card-body">
+              <RemindersList 
+                productionId={id} 
+                onRefresh={() => setReminderRefresh(prev => prev + 1)}
+                key={reminderRefresh}
+              />
+              {reminderRefresh === 0 && (
+                <p className="text-sm text-[#515A6E] text-center py-4">
+                  Erstellen Sie Erinnerungen für wichtige Schritte wie "Schimmel prüfen" oder "Käse wenden"
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -579,6 +626,16 @@ export default function ProductionDetail() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Add Reminder Dialog */}
+      <AddReminderDialog
+        open={showReminderDialog}
+        onOpenChange={setShowReminderDialog}
+        productionId={id}
+        productionName={production?.recipe_name}
+        recipeSteps={recipe?.steps || []}
+        onReminderAdded={() => setReminderRefresh(prev => prev + 1)}
+      />
     </div>
   );
 }

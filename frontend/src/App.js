@@ -8,6 +8,7 @@ import {
   ClipboardText,
   Cheese
 } from "@phosphor-icons/react";
+import { ReminderBell } from "@/components/Reminders";
 
 // Pages
 import Dashboard from "@/pages/Dashboard";
@@ -63,6 +64,11 @@ const Sidebar = () => {
           <span>Protokolle</span>
         </NavLink>
       </nav>
+      <div className="mt-auto p-4 border-t border-[#EAE6DF]">
+        <div className="flex items-center justify-center">
+          <ReminderBell />
+        </div>
+      </div>
     </aside>
   );
 };

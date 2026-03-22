@@ -111,6 +111,19 @@ class LogEntryCreate(BaseModel):
     notes: Optional[str] = None
     completed: bool = False
 
+class ReminderCreate(BaseModel):
+    production_id: str
+    title: str
+    description: Optional[str] = None
+    due_at: str  # ISO datetime string
+    step_number: Optional[int] = None
+
+class Reminder(ReminderCreate):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    status: str = "pending"  # pending, triggered, dismissed
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
 # =============== HELPER FUNCTIONS ===============
 
 def calculate_scaled_ingredients(base_ingredients: List[Ingredient], base_amount: float, target_amount: float) -> List[Ingredient]:
@@ -515,6 +528,67 @@ async def export_production_pdf(production_id: str):
         headers={"Content-Disposition": f"attachment; filename={filename}"}
     )
 
+# --- REMINDERS ---
+
+@api_router.post("/reminders", response_model=Reminder)
+async def create_reminder(reminder_data: ReminderCreate):
+    reminder = Reminder(**reminder_data.model_dump())
+    doc = reminder.model_dump()
+    doc['created_at'] = doc['created_at'].isoformat()
+    await db.reminders.insert_one(doc)
+    return reminder
+
+@api_router.get("/reminders")
+async def get_reminders(production_id: Optional[str] = None, status: Optional[str] = None):
+    query = {}
+    if production_id:
+        query["production_id"] = production_id
+    if status:
+        query["status"] = status
+    
+    reminders = await db.reminders.find(query, {"_id": 0}).sort("due_at", 1).to_list(100)
+    for r in reminders:
+        if isinstance(r.get('created_at'), str):
+            r['created_at'] = datetime.fromisoformat(r['created_at'])
+    return reminders
+
+@api_router.get("/reminders/pending")
+async def get_pending_reminders():
+    """Get all pending reminders that are due"""
+    now = datetime.now(timezone.utc).isoformat()
+    reminders = await db.reminders.find(
+        {"status": "pending"},
+        {"_id": 0}
+    ).sort("due_at", 1).to_list(100)
+    
+    # Mark triggered reminders
+    triggered = []
+    for r in reminders:
+        if r.get('due_at') and r['due_at'] <= now:
+            triggered.append(r)
+    
+    return triggered
+
+@api_router.put("/reminders/{reminder_id}/status")
+async def update_reminder_status(reminder_id: str, status: str):
+    if status not in ["pending", "triggered", "dismissed"]:
+        raise HTTPException(status_code=400, detail="Ungültiger Status")
+    
+    result = await db.reminders.update_one(
+        {"id": reminder_id},
+        {"$set": {"status": status}}
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Erinnerung nicht gefunden")
+    return {"message": "Status aktualisiert"}
+
+@api_router.delete("/reminders/{reminder_id}")
+async def delete_reminder(reminder_id: str):
+    result = await db.reminders.delete_one({"id": reminder_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Erinnerung nicht gefunden")
+    return {"message": "Erinnerung gelöscht"}
+
 # --- DASHBOARD STATS ---
 
 @api_router.get("/stats")
@@ -523,18 +597,26 @@ async def get_stats():
     production_count = await db.productions.count_documents({})
     in_progress = await db.productions.count_documents({"status": "in_progress"})
     completed = await db.productions.count_documents({"status": "completed"})
+    pending_reminders = await db.reminders.count_documents({"status": "pending"})
     
     # Letzte Produktionen
     recent_productions = await db.productions.find(
         {}, {"_id": 0}
     ).sort("created_at", -1).limit(5).to_list(5)
     
+    # Anstehende Erinnerungen
+    upcoming_reminders = await db.reminders.find(
+        {"status": "pending"}, {"_id": 0}
+    ).sort("due_at", 1).limit(5).to_list(5)
+    
     return {
         "recipe_count": recipe_count,
         "production_count": production_count,
         "in_progress": in_progress,
         "completed": completed,
-        "recent_productions": recent_productions
+        "pending_reminders": pending_reminders,
+        "recent_productions": recent_productions,
+        "upcoming_reminders": upcoming_reminders
     }
 
 # Include the router in the main app
