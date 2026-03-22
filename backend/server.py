@@ -1,4 +1,5 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -6,10 +7,16 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from typing import List, Optional
 import uuid
 from datetime import datetime, timezone
-
+from io import BytesIO
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import cm
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_LEFT, TA_CENTER
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -25,46 +32,510 @@ app = FastAPI()
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
+# =============== MODELS ===============
+
+class Ingredient(BaseModel):
+    name: str
+    amount: float
+    unit: str
+    notes: Optional[str] = None
+
+class RecipeStep(BaseModel):
+    step_number: int
+    description: str
+    temperature: Optional[str] = None
+    humidity: Optional[str] = None
+    duration: Optional[str] = None
+
+class RecipeCreate(BaseModel):
+    name: str
+    description: Optional[str] = None
+    base_amount: float = 200  # Basis-Menge in Gramm (z.B. 200g Mandeln)
+    base_ingredient: str = "Mandeln"
+    ingredients: List[Ingredient]
+    steps: List[RecipeStep]
+    notes: Optional[str] = None
+    fermentation_temp: Optional[str] = None
+    fermentation_humidity: Optional[str] = None
+    ripening_days: Optional[int] = None
+
+class Recipe(RecipeCreate):
+    model_config = ConfigDict(extra="ignore")
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class ProductionLogEntry(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    step_number: int
+    step_description: str
+    date: str
+    start_time: str
+    end_time: Optional[str] = None
+    temperature: Optional[float] = None
+    humidity: Optional[float] = None
+    notes: Optional[str] = None
+    completed: bool = False
 
-# Add your routes to the router instead of directly to app
+class ProductionCreate(BaseModel):
+    recipe_id: str
+    recipe_name: str
+    target_amount: float  # Ziel-Menge in Gramm
+    notes: Optional[str] = None
+
+class Production(ProductionCreate):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    status: str = "in_progress"  # in_progress, completed, cancelled
+    ingredients: List[Ingredient] = []  # Umgerechnete Zutaten
+    log_entries: List[ProductionLogEntry] = []
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    completed_at: Optional[datetime] = None
+
+class LogEntryCreate(BaseModel):
+    step_number: int
+    step_description: str
+    date: str
+    start_time: str
+    end_time: Optional[str] = None
+    temperature: Optional[float] = None
+    humidity: Optional[float] = None
+    notes: Optional[str] = None
+    completed: bool = False
+
+# =============== HELPER FUNCTIONS ===============
+
+def calculate_scaled_ingredients(base_ingredients: List[Ingredient], base_amount: float, target_amount: float) -> List[Ingredient]:
+    """Berechnet die skalierten Zutaten basierend auf dem Verhältnis"""
+    ratio = target_amount / base_amount
+    scaled = []
+    for ing in base_ingredients:
+        scaled.append(Ingredient(
+            name=ing.name,
+            amount=round(ing.amount * ratio, 2),
+            unit=ing.unit,
+            notes=ing.notes
+        ))
+    return scaled
+
+# =============== API ROUTES ===============
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "Käserei Rezepte & Protokolle API"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+# --- RECIPES ---
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
+@api_router.post("/recipes", response_model=Recipe)
+async def create_recipe(recipe_data: RecipeCreate):
+    recipe = Recipe(**recipe_data.model_dump())
+    doc = recipe.model_dump()
+    doc['created_at'] = doc['created_at'].isoformat()
+    doc['updated_at'] = doc['updated_at'].isoformat()
+    await db.recipes.insert_one(doc)
+    return recipe
+
+@api_router.get("/recipes", response_model=List[Recipe])
+async def get_recipes():
+    recipes = await db.recipes.find({}, {"_id": 0}).to_list(1000)
+    for r in recipes:
+        if isinstance(r.get('created_at'), str):
+            r['created_at'] = datetime.fromisoformat(r['created_at'])
+        if isinstance(r.get('updated_at'), str):
+            r['updated_at'] = datetime.fromisoformat(r['updated_at'])
+    return recipes
+
+@api_router.get("/recipes/{recipe_id}", response_model=Recipe)
+async def get_recipe(recipe_id: str):
+    recipe = await db.recipes.find_one({"id": recipe_id}, {"_id": 0})
+    if not recipe:
+        raise HTTPException(status_code=404, detail="Rezept nicht gefunden")
+    if isinstance(recipe.get('created_at'), str):
+        recipe['created_at'] = datetime.fromisoformat(recipe['created_at'])
+    if isinstance(recipe.get('updated_at'), str):
+        recipe['updated_at'] = datetime.fromisoformat(recipe['updated_at'])
+    return recipe
+
+@api_router.put("/recipes/{recipe_id}", response_model=Recipe)
+async def update_recipe(recipe_id: str, recipe_data: RecipeCreate):
+    existing = await db.recipes.find_one({"id": recipe_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Rezept nicht gefunden")
     
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
+    updated = recipe_data.model_dump()
+    updated['id'] = recipe_id
+    updated['created_at'] = existing.get('created_at')
+    updated['updated_at'] = datetime.now(timezone.utc).isoformat()
     
-    return status_checks
+    await db.recipes.update_one({"id": recipe_id}, {"$set": updated})
+    updated['created_at'] = datetime.fromisoformat(updated['created_at']) if isinstance(updated['created_at'], str) else updated['created_at']
+    updated['updated_at'] = datetime.fromisoformat(updated['updated_at']) if isinstance(updated['updated_at'], str) else updated['updated_at']
+    return updated
+
+@api_router.delete("/recipes/{recipe_id}")
+async def delete_recipe(recipe_id: str):
+    result = await db.recipes.delete_one({"id": recipe_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Rezept nicht gefunden")
+    return {"message": "Rezept gelöscht"}
+
+@api_router.get("/recipes/{recipe_id}/scale")
+async def scale_recipe(recipe_id: str, target_amount: float):
+    """Berechnet die Zutaten für eine bestimmte Zielmenge"""
+    recipe = await db.recipes.find_one({"id": recipe_id}, {"_id": 0})
+    if not recipe:
+        raise HTTPException(status_code=404, detail="Rezept nicht gefunden")
+    
+    base_ingredients = [Ingredient(**i) for i in recipe.get('ingredients', [])]
+    scaled = calculate_scaled_ingredients(base_ingredients, recipe['base_amount'], target_amount)
+    
+    return {
+        "recipe_id": recipe_id,
+        "recipe_name": recipe['name'],
+        "base_amount": recipe['base_amount'],
+        "target_amount": target_amount,
+        "ratio": target_amount / recipe['base_amount'],
+        "ingredients": [i.model_dump() for i in scaled]
+    }
+
+# --- PRODUCTIONS ---
+
+@api_router.post("/productions", response_model=Production)
+async def create_production(production_data: ProductionCreate):
+    # Rezept laden
+    recipe = await db.recipes.find_one({"id": production_data.recipe_id}, {"_id": 0})
+    if not recipe:
+        raise HTTPException(status_code=404, detail="Rezept nicht gefunden")
+    
+    # Zutaten umrechnen
+    base_ingredients = [Ingredient(**i) for i in recipe.get('ingredients', [])]
+    scaled_ingredients = calculate_scaled_ingredients(
+        base_ingredients, 
+        recipe['base_amount'], 
+        production_data.target_amount
+    )
+    
+    production = Production(
+        **production_data.model_dump(),
+        ingredients=scaled_ingredients
+    )
+    
+    doc = production.model_dump()
+    doc['created_at'] = doc['created_at'].isoformat()
+    doc['updated_at'] = doc['updated_at'].isoformat()
+    if doc.get('completed_at'):
+        doc['completed_at'] = doc['completed_at'].isoformat()
+    
+    await db.productions.insert_one(doc)
+    return production
+
+@api_router.get("/productions", response_model=List[Production])
+async def get_productions():
+    productions = await db.productions.find({}, {"_id": 0}).to_list(1000)
+    for p in productions:
+        if isinstance(p.get('created_at'), str):
+            p['created_at'] = datetime.fromisoformat(p['created_at'])
+        if isinstance(p.get('updated_at'), str):
+            p['updated_at'] = datetime.fromisoformat(p['updated_at'])
+        if p.get('completed_at') and isinstance(p['completed_at'], str):
+            p['completed_at'] = datetime.fromisoformat(p['completed_at'])
+    return productions
+
+@api_router.get("/productions/{production_id}", response_model=Production)
+async def get_production(production_id: str):
+    production = await db.productions.find_one({"id": production_id}, {"_id": 0})
+    if not production:
+        raise HTTPException(status_code=404, detail="Produktion nicht gefunden")
+    if isinstance(production.get('created_at'), str):
+        production['created_at'] = datetime.fromisoformat(production['created_at'])
+    if isinstance(production.get('updated_at'), str):
+        production['updated_at'] = datetime.fromisoformat(production['updated_at'])
+    if production.get('completed_at') and isinstance(production['completed_at'], str):
+        production['completed_at'] = datetime.fromisoformat(production['completed_at'])
+    return production
+
+@api_router.put("/productions/{production_id}/status")
+async def update_production_status(production_id: str, status: str):
+    if status not in ["in_progress", "completed", "cancelled"]:
+        raise HTTPException(status_code=400, detail="Ungültiger Status")
+    
+    update_data = {
+        "status": status,
+        "updated_at": datetime.now(timezone.utc).isoformat()
+    }
+    if status == "completed":
+        update_data["completed_at"] = datetime.now(timezone.utc).isoformat()
+    
+    result = await db.productions.update_one(
+        {"id": production_id},
+        {"$set": update_data}
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Produktion nicht gefunden")
+    return {"message": "Status aktualisiert"}
+
+@api_router.delete("/productions/{production_id}")
+async def delete_production(production_id: str):
+    result = await db.productions.delete_one({"id": production_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Produktion nicht gefunden")
+    return {"message": "Produktion gelöscht"}
+
+# --- LOG ENTRIES ---
+
+@api_router.post("/productions/{production_id}/logs")
+async def add_log_entry(production_id: str, log_entry: LogEntryCreate):
+    entry = ProductionLogEntry(**log_entry.model_dump())
+    
+    result = await db.productions.update_one(
+        {"id": production_id},
+        {
+            "$push": {"log_entries": entry.model_dump()},
+            "$set": {"updated_at": datetime.now(timezone.utc).isoformat()}
+        }
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Produktion nicht gefunden")
+    return entry
+
+@api_router.put("/productions/{production_id}/logs/{log_id}")
+async def update_log_entry(production_id: str, log_id: str, log_entry: LogEntryCreate):
+    entry_data = log_entry.model_dump()
+    entry_data['id'] = log_id
+    
+    result = await db.productions.update_one(
+        {"id": production_id, "log_entries.id": log_id},
+        {
+            "$set": {
+                "log_entries.$": entry_data,
+                "updated_at": datetime.now(timezone.utc).isoformat()
+            }
+        }
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Log-Eintrag nicht gefunden")
+    return {"message": "Log aktualisiert"}
+
+@api_router.delete("/productions/{production_id}/logs/{log_id}")
+async def delete_log_entry(production_id: str, log_id: str):
+    result = await db.productions.update_one(
+        {"id": production_id},
+        {
+            "$pull": {"log_entries": {"id": log_id}},
+            "$set": {"updated_at": datetime.now(timezone.utc).isoformat()}
+        }
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Produktion nicht gefunden")
+    return {"message": "Log gelöscht"}
+
+# --- PDF EXPORT ---
+
+@api_router.get("/recipes/{recipe_id}/pdf")
+async def export_recipe_pdf(recipe_id: str, target_amount: Optional[float] = None):
+    recipe = await db.recipes.find_one({"id": recipe_id}, {"_id": 0})
+    if not recipe:
+        raise HTTPException(status_code=404, detail="Rezept nicht gefunden")
+    
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=2*cm, bottomMargin=2*cm)
+    
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(name='TitleDE', fontName='Helvetica-Bold', fontSize=18, alignment=TA_CENTER, spaceAfter=20))
+    styles.add(ParagraphStyle(name='Heading2DE', fontName='Helvetica-Bold', fontSize=14, spaceAfter=10, spaceBefore=15))
+    styles.add(ParagraphStyle(name='BodyDE', fontName='Helvetica', fontSize=11, spaceAfter=6))
+    
+    elements = []
+    
+    # Titel
+    elements.append(Paragraph(recipe['name'], styles['TitleDE']))
+    
+    if recipe.get('description'):
+        elements.append(Paragraph(recipe['description'], styles['BodyDE']))
+    
+    elements.append(Spacer(1, 0.5*cm))
+    
+    # Zutaten
+    elements.append(Paragraph("Zutaten", styles['Heading2DE']))
+    
+    # Wenn target_amount angegeben, skalieren
+    ingredients = recipe.get('ingredients', [])
+    display_amount = target_amount if target_amount else recipe['base_amount']
+    if target_amount:
+        base_ingredients = [Ingredient(**i) for i in ingredients]
+        scaled = calculate_scaled_ingredients(base_ingredients, recipe['base_amount'], target_amount)
+        ingredients = [i.model_dump() for i in scaled]
+    
+    elements.append(Paragraph(f"(für {display_amount}g {recipe.get('base_ingredient', 'Basis')})", styles['BodyDE']))
+    
+    # Zutaten-Tabelle
+    table_data = [["Zutat", "Menge", "Einheit"]]
+    for ing in ingredients:
+        table_data.append([ing['name'], str(ing['amount']), ing['unit']])
+    
+    table = Table(table_data, colWidths=[8*cm, 3*cm, 3*cm])
+    table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.Color(0.48, 0.55, 0.44)),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+        ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, -1), 10),
+        ('BOTTOMPADDING', (0, 0), (-1, 0), 12),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+    ]))
+    elements.append(table)
+    
+    elements.append(Spacer(1, 0.5*cm))
+    
+    # Schritte
+    elements.append(Paragraph("Zubereitungsschritte", styles['Heading2DE']))
+    for step in recipe.get('steps', []):
+        step_text = f"<b>{step['step_number']}.</b> {step['description']}"
+        if step.get('temperature'):
+            step_text += f" (Temp: {step['temperature']})"
+        if step.get('humidity'):
+            step_text += f" (Luftfeuchtigkeit: {step['humidity']})"
+        if step.get('duration'):
+            step_text += f" ({step['duration']})"
+        elements.append(Paragraph(step_text, styles['BodyDE']))
+    
+    if recipe.get('notes'):
+        elements.append(Spacer(1, 0.5*cm))
+        elements.append(Paragraph("Hinweise", styles['Heading2DE']))
+        elements.append(Paragraph(recipe['notes'], styles['BodyDE']))
+    
+    doc.build(elements)
+    buffer.seek(0)
+    
+    filename = f"Rezept_{recipe['name'].replace(' ', '_')}.pdf"
+    return StreamingResponse(
+        buffer,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+@api_router.get("/productions/{production_id}/pdf")
+async def export_production_pdf(production_id: str):
+    production = await db.productions.find_one({"id": production_id}, {"_id": 0})
+    if not production:
+        raise HTTPException(status_code=404, detail="Produktion nicht gefunden")
+    
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=2*cm, bottomMargin=2*cm)
+    
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(name='TitleDE', fontName='Helvetica-Bold', fontSize=18, alignment=TA_CENTER, spaceAfter=20))
+    styles.add(ParagraphStyle(name='Heading2DE', fontName='Helvetica-Bold', fontSize=14, spaceAfter=10, spaceBefore=15))
+    styles.add(ParagraphStyle(name='BodyDE', fontName='Helvetica', fontSize=11, spaceAfter=6))
+    
+    elements = []
+    
+    # Titel
+    elements.append(Paragraph(f"Produktionsprotokoll: {production['recipe_name']}", styles['TitleDE']))
+    
+    # Info
+    created_at = production.get('created_at')
+    if isinstance(created_at, str):
+        created_at = datetime.fromisoformat(created_at)
+    
+    elements.append(Paragraph(f"Erstellt am: {created_at.strftime('%d.%m.%Y %H:%M')}", styles['BodyDE']))
+    elements.append(Paragraph(f"Zielmenge: {production['target_amount']}g", styles['BodyDE']))
+    elements.append(Paragraph(f"Status: {production['status']}", styles['BodyDE']))
+    
+    elements.append(Spacer(1, 0.5*cm))
+    
+    # Zutaten
+    elements.append(Paragraph("Verwendete Zutaten", styles['Heading2DE']))
+    table_data = [["Zutat", "Menge", "Einheit"]]
+    for ing in production.get('ingredients', []):
+        table_data.append([ing['name'], str(ing['amount']), ing['unit']])
+    
+    table = Table(table_data, colWidths=[8*cm, 3*cm, 3*cm])
+    table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.Color(0.48, 0.55, 0.44)),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+        ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, -1), 10),
+        ('BOTTOMPADDING', (0, 0), (-1, 0), 12),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+    ]))
+    elements.append(table)
+    
+    elements.append(Spacer(1, 0.5*cm))
+    
+    # Protokoll-Einträge
+    if production.get('log_entries'):
+        elements.append(Paragraph("Protokoll-Einträge", styles['Heading2DE']))
+        
+        log_data = [["Schritt", "Datum", "Start", "Ende", "Temp", "Luftf.", "Status"]]
+        for entry in production['log_entries']:
+            log_data.append([
+                f"{entry['step_number']}",
+                entry.get('date', '-'),
+                entry.get('start_time', '-'),
+                entry.get('end_time', '-'),
+                f"{entry.get('temperature', '-')}°C" if entry.get('temperature') else '-',
+                f"{entry.get('humidity', '-')}%" if entry.get('humidity') else '-',
+                "✓" if entry.get('completed') else "○"
+            ])
+        
+        log_table = Table(log_data, colWidths=[1.5*cm, 2.5*cm, 2*cm, 2*cm, 2*cm, 2*cm, 1.5*cm])
+        log_table.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.Color(0.83, 0.64, 0.45)),
+            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+            ('FONTSIZE', (0, 0), (-1, -1), 9),
+            ('BOTTOMPADDING', (0, 0), (-1, 0), 12),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+        ]))
+        elements.append(log_table)
+    
+    if production.get('notes'):
+        elements.append(Spacer(1, 0.5*cm))
+        elements.append(Paragraph("Notizen", styles['Heading2DE']))
+        elements.append(Paragraph(production['notes'], styles['BodyDE']))
+    
+    doc.build(elements)
+    buffer.seek(0)
+    
+    filename = f"Protokoll_{production['recipe_name'].replace(' ', '_')}.pdf"
+    return StreamingResponse(
+        buffer,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+# --- DASHBOARD STATS ---
+
+@api_router.get("/stats")
+async def get_stats():
+    recipe_count = await db.recipes.count_documents({})
+    production_count = await db.productions.count_documents({})
+    in_progress = await db.productions.count_documents({"status": "in_progress"})
+    completed = await db.productions.count_documents({"status": "completed"})
+    
+    # Letzte Produktionen
+    recent_productions = await db.productions.find(
+        {}, {"_id": 0}
+    ).sort("created_at", -1).limit(5).to_list(5)
+    
+    return {
+        "recipe_count": recipe_count,
+        "production_count": production_count,
+        "in_progress": in_progress,
+        "completed": completed,
+        "recent_productions": recent_productions
+    }
 
 # Include the router in the main app
 app.include_router(api_router)
@@ -76,13 +547,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
