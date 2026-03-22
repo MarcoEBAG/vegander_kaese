@@ -1,77 +1,66 @@
 # Käserei - Rezepteverwaltung & Protokollierung
 
 ## Original Problem Statement
-Web-App für Rezepteverwaltung und Protokollierung für Käseherstellung. Die Mengenangaben sollten automatisch umgerechnet werden (Basis 200g Mandeln). Bei dem Erstellen eines neuen Käses sollte die Auswahl des Rezeptes kommen und beim Wählen direkt die Daten ausfüllen, dann kann die Menge gewählt werden. Die Rezepte wie die Protokolle sollten als PDF ausgedruckt werden können. Timer/Benachrichtigungen für Reifungsschritte.
+Web-App für Rezepteverwaltung und Protokollierung für Käseherstellung mit automatischer Mengenumrechnung, PDF-Export, Timer/Benachrichtigungen, MQTT-Integration und Rezept-Import/Export.
 
 ## User Choices
 - Helles Theme (Light mode)
 - PDF im Hochformat
 - Deutsche Sprache
-- Protokollierung: Datum, Start-/Endzeit, Temperatur, Luftfeuchtigkeit, Schritte
-- Timer/Benachrichtigungen für Reifungsschritte
-- Vorbereitet für spätere MQTT-Integration
+- MQTT für Sensordaten
+- Service Worker für Push-Benachrichtigungen
+- Rezept-Import/Export (JSON)
 
-## User Personas
-1. **Hobby-Käser**: Nutzt App für persönliche Käserezepte und Dokumentation
-2. **Kleine Käserei**: Professionelle Protokollierung für Qualitätskontrolle
-
-## Core Requirements
+## Core Requirements - ALL COMPLETED
 - [x] Rezepteverwaltung (CRUD)
 - [x] Automatische Mengenumrechnung (bidirektional)
 - [x] Käse-Herstellungsprotokolle
 - [x] PDF-Export für Rezepte und Protokolle
-- [x] Bei neuer Produktion: Rezeptauswahl → Auto-Fill → Mengenwahl
 - [x] Timer/Benachrichtigungen für Reifungsschritte
+- [x] MQTT-Integration für Sensordaten
+- [x] Service Worker für Push-Benachrichtigungen
+- [x] Rezept-Import/Export (JSON)
 
 ## Architecture
 - **Frontend**: React 19 + Tailwind CSS + Shadcn/UI
-- **Backend**: FastAPI (Python)
+- **Backend**: FastAPI (Python) + paho-mqtt
 - **Database**: MongoDB
-- **PDF Generation**: ReportLab (Backend)
-- **Notifications**: Browser Notifications API
+- **PDF Generation**: ReportLab
+- **Notifications**: Service Worker + Browser Notifications API
+- **Sensors**: MQTT Protocol
 
 ## Implementation Status (22.03.2026)
 
 ### Completed Features
-- ✅ Dashboard mit Statistiken (Rezepte, Produktionen, Status, Erinnerungen)
-- ✅ Rezepte CRUD mit Zutaten und Zubereitungsschritten
-- ✅ Mengenrechner mit bidirektionaler Umrechnung
-- ✅ Neue Produktion mit Rezeptauswahl und Auto-Fill
+- ✅ Dashboard mit Statistiken
+- ✅ Rezepte CRUD mit bidirektionalem Mengenrechner
 - ✅ Produktionsprotokolle mit Schritt-für-Schritt Logging
-- ✅ Protokoll-Einträge: Datum, Start-/Endzeit, Temperatur, Luftfeuchtigkeit
-- ✅ PDF-Export (Hochformat) für Rezepte und Protokolle
-- ✅ Status-Verwaltung (In Bearbeitung, Abgeschlossen, Abgebrochen)
-- ✅ Timer/Benachrichtigungen für Reifungsschritte
-  - Schnellauswahl aus Rezept-Schritten mit Zeitangaben
-  - Browser-Benachrichtigungen wenn Timer abläuft
-  - Übersicht im Dashboard und Produktions-Detail
-  - Glocken-Icon in der Sidebar für schnellen Zugriff
-- ✅ Beispiel-Rezept: Mandel-Koji-Camembert
-
-### Tech Stack
-- @phosphor-icons/react für Icons
-- Cormorant Garamond + Manrope Fonts
-- Sage Green (#7B8B6F) + Ochre (#D4A373) Farbschema
+- ✅ PDF-Export (Hochformat)
+- ✅ Timer/Benachrichtigungen mit Browser Notifications
+- ✅ Service Worker für Offline-Support und Push
+- ✅ **MQTT-Integration**:
+  - Konfigurationsdialog (Broker, Port, Topics, Auth)
+  - Manuelle Messwert-Eingabe
+  - Automatische Sensordaten-Empfang
+  - Verlaufsanzeige der letzten Messungen
+- ✅ **Rezept-Import/Export**:
+  - Export einzelner Rezepte oder aller Rezepte als JSON
+  - Import von JSON-Dateien mit Vorschau
+  - Automatische ID-Generierung beim Import
 
 ## Prioritized Backlog
 
-### P0 - Done
-- All core features implemented
-- Timer/Benachrichtigungen implementiert
-
 ### P1 - Next Phase
-- MQTT-Integration für automatische Sensordaten
-- Rezept-Import/Export (JSON)
+- MQTT-Listener als Background-Service
+- Grafische Auswertung der Sensordaten (Charts)
 - Bildupload für Rezepte
-- Push-Benachrichtigungen (Service Worker)
 
 ### P2 - Future
 - Mehrbenutzer-Support mit Authentifizierung
-- Wiederkehrende Erinnerungen
-- Statistiken und Auswertungen
-- Mobile App Version
+- Mobile App Version (PWA)
+- Cloud-Sync für Rezepte
 
 ## Next Tasks
-1. MQTT-Integration für Temperatur-/Feuchtigkeitssensoren
-2. Service Worker für Push-Benachrichtigungen (auch bei geschlossenem Browser)
-3. Rezept-Kategorien und Tags
+1. MQTT Background-Listener implementieren
+2. Chart-Visualisierung für Sensordaten
+3. Bildupload für Rezeptfotos

@@ -8,7 +8,9 @@ import {
   Trash, 
   PencilSimple,
   BookOpen,
-  FilePdf
+  FilePdf,
+  Upload,
+  Download
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,6 +34,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { ExportRecipesButton, ImportRecipesDialog } from "@/components/ImportExport";
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -41,6 +44,7 @@ export default function Recipes() {
   const [searchTerm, setSearchTerm] = useState("");
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  const [showImportDialog, setShowImportDialog] = useState(false);
   const [selectedRecipe, setSelectedRecipe] = useState(null);
   const [formData, setFormData] = useState({
     name: "",
@@ -202,14 +206,26 @@ export default function Recipes() {
           <h1 className="page-title">Rezepte</h1>
           <p className="page-subtitle">Verwalten Sie Ihre Käserezepte</p>
         </div>
-        <Button 
-          onClick={() => setShowCreateDialog(true)}
-          className="bg-[#7B8B6F] hover:bg-[#65735B] text-white rounded-full"
-          data-testid="create-recipe-button"
-        >
-          <Plus size={18} className="mr-2" />
-          Neues Rezept
-        </Button>
+        <div className="flex gap-2">
+          <Button 
+            variant="outline"
+            onClick={() => setShowImportDialog(true)}
+            className="border-[#D4A373] text-[#D4A373] hover:bg-[#D4A373]/10"
+            data-testid="import-recipes-button"
+          >
+            <Upload size={18} className="mr-2" />
+            Importieren
+          </Button>
+          <ExportRecipesButton />
+          <Button 
+            onClick={() => setShowCreateDialog(true)}
+            className="bg-[#7B8B6F] hover:bg-[#65735B] text-white rounded-full"
+            data-testid="create-recipe-button"
+          >
+            <Plus size={18} className="mr-2" />
+            Neues Rezept
+          </Button>
+        </div>
       </div>
 
       {/* Search */}
@@ -567,6 +583,13 @@ export default function Recipes() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* Import Dialog */}
+      <ImportRecipesDialog
+        open={showImportDialog}
+        onOpenChange={setShowImportDialog}
+        onImportComplete={fetchRecipes}
+      />
     </div>
   );
 }

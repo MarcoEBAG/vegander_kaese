@@ -15,7 +15,8 @@ import {
   Trash,
   PencilSimple,
   CheckCircle,
-  Bell
+  Bell,
+  WifiHigh
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -38,6 +39,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { AddReminderDialog, RemindersList } from "@/components/Reminders";
+import { SensorDataPanel, MQTTConfigDialog } from "@/components/SensorData";
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -48,6 +50,7 @@ export default function ProductionDetail() {
   const [recipe, setRecipe] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showLogDialog, setShowLogDialog] = useState(false);
+  const [showMQTTDialog, setShowMQTTDialog] = useState(false);
   const [showReminderDialog, setShowReminderDialog] = useState(false);
   const [editingLog, setEditingLog] = useState(null);
   const [reminderRefresh, setReminderRefresh] = useState(0);
@@ -302,14 +305,19 @@ export default function ProductionDetail() {
             </div>
           )}
 
-          {/* MQTT Placeholder */}
-          <div className="card animate-fade-in-up stagger-2 border-dashed border-2 border-[#EAE6DF]">
-            <div className="card-body text-center py-8">
-              <Thermometer size={32} className="text-[#D4A373] mx-auto mb-3" weight="duotone" />
-              <h3 className="text-sm font-medium text-[#2D3748] mb-1">MQTT-Sensoren</h3>
-              <p className="text-xs text-[#515A6E]">
-                Automatische Temperatur- und Luftfeuchtigkeits-Erfassung kommt bald
-              </p>
+          {/* Sensor Data / MQTT */}
+          <div className="card animate-fade-in-up stagger-2">
+            <div className="card-header">
+              <h2 className="card-title flex items-center gap-2">
+                <WifiHigh size={18} className="text-[#7B8B6F]" />
+                Sensordaten
+              </h2>
+            </div>
+            <div className="card-body">
+              <SensorDataPanel 
+                productionId={id}
+                onConfigClick={() => setShowMQTTDialog(true)}
+              />
             </div>
           </div>
 
@@ -635,6 +643,12 @@ export default function ProductionDetail() {
         productionName={production?.recipe_name}
         recipeSteps={recipe?.steps || []}
         onReminderAdded={() => setReminderRefresh(prev => prev + 1)}
+      />
+
+      {/* MQTT Configuration Dialog */}
+      <MQTTConfigDialog
+        open={showMQTTDialog}
+        onOpenChange={setShowMQTTDialog}
       />
     </div>
   );

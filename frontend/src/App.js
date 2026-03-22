@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import "@/App.css";
 import { BrowserRouter, Routes, Route, NavLink } from "react-router-dom";
 import { Toaster } from "@/components/ui/sonner";
@@ -9,6 +10,11 @@ import {
   Cheese
 } from "@phosphor-icons/react";
 import { ReminderBell } from "@/components/Reminders";
+import { 
+  registerServiceWorker, 
+  requestPushPermission, 
+  startReminderChecker 
+} from "@/utils/serviceWorker";
 
 // Pages
 import Dashboard from "@/pages/Dashboard";
@@ -74,6 +80,18 @@ const Sidebar = () => {
 };
 
 function App() {
+  useEffect(() => {
+    // Register Service Worker and set up notifications
+    const setupNotifications = async () => {
+      await registerServiceWorker();
+      await requestPushPermission();
+      // Check reminders every minute
+      startReminderChecker(60000);
+    };
+    
+    setupNotifications();
+  }, []);
+
   return (
     <BrowserRouter>
       <div className="app-layout">

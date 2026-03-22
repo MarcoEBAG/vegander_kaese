@@ -124,6 +124,27 @@ class Reminder(ReminderCreate):
     status: str = "pending"  # pending, triggered, dismissed
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
+class SensorData(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    production_id: str
+    temperature: Optional[float] = None
+    humidity: Optional[float] = None
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    source: str = "manual"  # manual or mqtt
+
+class MQTTConfig(BaseModel):
+    broker_host: str
+    broker_port: int = 1883
+    topic_temperature: str = "kaeserei/temperature"
+    topic_humidity: str = "kaeserei/humidity"
+    username: Optional[str] = None
+    password: Optional[str] = None
+
+class PushSubscription(BaseModel):
+    endpoint: str
+    keys: dict
+
 # =============== HELPER FUNCTIONS ===============
 
 def calculate_scaled_ingredients(base_ingredients: List[Ingredient], base_amount: float, target_amount: float) -> List[Ingredient]:
@@ -618,6 +639,146 @@ async def get_stats():
         "recent_productions": recent_productions,
         "upcoming_reminders": upcoming_reminders
     }
+
+# --- RECIPE IMPORT/EXPORT ---
+
+@api_router.get("/recipes/export/all")
+async def export_all_recipes():
+    """Export all recipes as JSON"""
+    recipes = await db.recipes.find({}, {"_id": 0}).to_list(1000)
+    return {
+        "version": "1.0",
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "recipes": recipes
+    }
+
+@api_router.get("/recipes/{recipe_id}/export")
+async def export_recipe(recipe_id: str):
+    """Export a single recipe as JSON"""
+    recipe = await db.recipes.find_one({"id": recipe_id}, {"_id": 0})
+    if not recipe:
+        raise HTTPException(status_code=404, detail="Rezept nicht gefunden")
+    return {
+        "version": "1.0",
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "recipes": [recipe]
+    }
+
+@api_router.post("/recipes/import")
+async def import_recipes(data: dict):
+    """Import recipes from JSON"""
+    if "recipes" not in data:
+        raise HTTPException(status_code=400, detail="Ungültiges Format: 'recipes' fehlt")
+    
+    imported = 0
+    skipped = 0
+    
+    for recipe_data in data["recipes"]:
+        # Generate new ID to avoid conflicts
+        recipe_data["id"] = str(uuid.uuid4())
+        recipe_data["created_at"] = datetime.now(timezone.utc).isoformat()
+        recipe_data["updated_at"] = datetime.now(timezone.utc).isoformat()
+        
+        try:
+            await db.recipes.insert_one(recipe_data)
+            imported += 1
+        except Exception as e:
+            logger.error(f"Error importing recipe: {e}")
+            skipped += 1
+    
+    return {
+        "message": f"{imported} Rezept(e) importiert, {skipped} übersprungen",
+        "imported": imported,
+        "skipped": skipped
+    }
+
+# --- SENSOR DATA (MQTT) ---
+
+@api_router.post("/sensors/data")
+async def add_sensor_data(data: SensorData):
+    """Add sensor data (from MQTT or manual)"""
+    doc = data.model_dump()
+    doc['timestamp'] = doc['timestamp'].isoformat()
+    await db.sensor_data.insert_one(doc)
+    
+    # Also update the latest sensor reading for the production
+    await db.productions.update_one(
+        {"id": data.production_id},
+        {
+            "$set": {
+                "latest_temperature": data.temperature,
+                "latest_humidity": data.humidity,
+                "sensor_updated_at": doc['timestamp']
+            }
+        }
+    )
+    
+    return data
+
+@api_router.get("/sensors/data/{production_id}")
+async def get_sensor_data(production_id: str, limit: int = 100):
+    """Get sensor data history for a production"""
+    data = await db.sensor_data.find(
+        {"production_id": production_id},
+        {"_id": 0}
+    ).sort("timestamp", -1).limit(limit).to_list(limit)
+    return data
+
+@api_router.get("/mqtt/config")
+async def get_mqtt_config():
+    """Get MQTT configuration"""
+    config = await db.settings.find_one({"type": "mqtt"}, {"_id": 0})
+    if not config:
+        return {
+            "configured": False,
+            "broker_host": "",
+            "broker_port": 1883,
+            "topic_temperature": "kaeserei/temperature",
+            "topic_humidity": "kaeserei/humidity"
+        }
+    return {**config, "configured": True, "password": "***" if config.get("password") else None}
+
+@api_router.post("/mqtt/config")
+async def save_mqtt_config(config: MQTTConfig):
+    """Save MQTT configuration"""
+    doc = config.model_dump()
+    doc["type"] = "mqtt"
+    await db.settings.update_one(
+        {"type": "mqtt"},
+        {"$set": doc},
+        upsert=True
+    )
+    return {"message": "MQTT-Konfiguration gespeichert"}
+
+# --- PUSH NOTIFICATIONS ---
+
+@api_router.post("/push/subscribe")
+async def subscribe_push(subscription: PushSubscription):
+    """Subscribe to push notifications"""
+    doc = subscription.model_dump()
+    doc["created_at"] = datetime.now(timezone.utc).isoformat()
+    
+    # Check if already subscribed
+    existing = await db.push_subscriptions.find_one({"endpoint": subscription.endpoint})
+    if existing:
+        return {"message": "Bereits abonniert"}
+    
+    await db.push_subscriptions.insert_one(doc)
+    return {"message": "Push-Benachrichtigungen aktiviert"}
+
+@api_router.delete("/push/unsubscribe")
+async def unsubscribe_push(endpoint: str):
+    """Unsubscribe from push notifications"""
+    await db.push_subscriptions.delete_one({"endpoint": endpoint})
+    return {"message": "Push-Benachrichtigungen deaktiviert"}
+
+@api_router.get("/push/vapid-key")
+async def get_vapid_key():
+    """Get VAPID public key for push notifications"""
+    # Note: In production, generate your own VAPID keys
+    # This is a placeholder - the actual key should be in .env
+    vapid_key = os.environ.get('VAPID_PUBLIC_KEY', '')
+    return {"publicKey": vapid_key}
 
 # Include the router in the main app
 app.include_router(api_router)
